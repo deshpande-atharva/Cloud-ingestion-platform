@@ -1,0 +1,44 @@
+name: Packer Validation
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Packer Validate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Setup Packer
+        uses: hashicorp/setup-packer@main
+        id: setup
+        with:
+          version: latest
+
+      - name: Debug File Existence
+        run: ls -R packer-config/
+
+      - name: Debug File Existence
+        run: ls -R
+
+      - name: Change Directory and Run Commands
+        id: init
+        if: success()
+        run: packer init .
+        working-directory: packer-config/
+
+      - name: Packer Check Formatting
+        id: fmt
+        if: success()
+        run: packer fmt .
+        working-directory: packer-config/
+
+      - name: Packer Validate
+        id: validate
+        run: packer validate .
+        working-directory: packer-config/

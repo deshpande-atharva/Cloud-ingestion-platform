@@ -1,0 +1,107 @@
+# [Unit]
+# Description=Node.js Web Application
+# After=network.target cloud-init.service
+# Requires=network-online.target
+
+# [Service]
+# Type=simple
+# User=csye6225
+# Group=csye6225
+# WorkingDirectory=/opt/webapp
+
+# # Environment configuration
+# EnvironmentFile=/etc/environment
+# EnvironmentFile=/opt/webapp/.env
+# Environment=ENVIRONMENT=production
+
+# # Log directory and file setup
+# ExecStartPre=/bin/mkdir -p /var/log/myapp  # Create a directory, not a file
+# ExecStartPre=/bin/chown -R csye6225:csye6225 /var/log/myapp
+# ExecStartPre=/bin/chmod 755 /var/log/myapp
+
+
+# # Application execution
+# ExecStart=/usr/bin/node /opt/webapp/server.js >> /var/log/myapp/myapp.log 2>&1
+
+
+# # Cleanup on stop
+# ExecStopPost=/bin/sh -c 'echo "[$(date)] Service stopped" >> /var/log/myapp/myapp.log'
+
+# # Restart policy
+# Restart=on-failure
+# RestartSec=10
+
+# # Logging configuration (journald + file)
+# StandardOutput=journal
+# StandardError=journal
+# SyslogIdentifier=webapp
+
+# [Install]
+# WantedBy=multi-user.target
+
+
+# [Unit]
+# Description=Node.js Web Application
+# After=network.target cloud-init.service
+# Requires=network-online.target
+
+# [Service]
+# Type=simple
+# User=csye6225
+# Group=csye6225
+# WorkingDirectory=/opt/webapp
+
+# # Environment configuration
+# EnvironmentFile=/etc/environment
+# EnvironmentFile=/opt/webapp/.env
+# Environment=ENVIRONMENT=production
+
+# # Log directory and file setup
+# ExecStartPre=/bin/mkdir -p /var/log/myapp
+# ExecStartPre=/bin/chown -R csye6225:csye6225 /var/log/myapp
+# ExecStartPre=/bin/chmod 755 /var/log/myapp
+
+# # Application execution
+# ExecStart=/usr/bin/node /opt/webapp/server.js >> /var/log/myapp/myapp.log 2>&1
+
+# # Cleanup on stop
+# ExecStopPost=/bin/sh -c 'echo "[$(date)] Service stopped" >> /var/log/myapp/myapp.log'
+
+# # Restart policy
+# Restart=on-failure
+# RestartSec=10
+
+# # Logging configuration
+# StandardOutput=journal
+# StandardError=journal
+# SyslogIdentifier=webapp
+
+# [Install]
+# WantedBy=multi-user.target
+
+[Unit]
+Description=Node.js Web Application
+After=network.target mysql.service
+Wants=mysql.service
+
+[Service]
+Type=simple
+User=csye6225
+WorkingDirectory=/opt/webapp
+
+# Ensure absolute path to Node.js
+ExecStart=/usr/bin/node /opt/webapp/server.js
+
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=webapp
+
+# Load environment variables from .env
+EnvironmentFile=/etc/environment
+Environment=NODE_ENV=production
+Environment=ENVIRONMENT=production
+
+[Install]
+WantedBy=multi-user.target

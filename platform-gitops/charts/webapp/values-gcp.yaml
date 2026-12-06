@@ -1,0 +1,79 @@
+image:
+  repository: us-east1-docker.pkg.dev/PROJECT_ID/webapp/webapp
+  tag: latest
+
+replicas: 1
+
+ingress:
+  enabled: false
+
+hpa:
+  minReplicas: 1
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: webapp-sa@PROJECT_ID.iam.gserviceaccount.com
+
+externalSecret:
+  enabled: true
+  secretStoreRef:
+    name: gcp-secret-manager
+    kind: ClusterSecretStore
+  refreshInterval: 1h
+  secretName: webapp-db-credentials
+  data:
+    - secretKey: DB_PASSWORD
+      remoteRef:
+        key: demo-db-password
+        property: password
+    - secretKey: DB_USERNAME
+      remoteRef:
+        key: demo-db-password
+        property: username
+    - secretKey: DB_HOST
+      remoteRef:
+        key: demo-db-password
+        property: host
+
+env:
+  - name: CLOUD_PROVIDER
+    value: "gcp"
+  - name: PLATFORM_ROLE
+    value: "standby"
+  - name: PLATFORM_MODE
+    value: "READ_ONLY"
+  - name: GCP_REGION
+    value: "us-east1"
+  - name: GCP_PROJECT_ID
+    value: ""
+  - name: GCS_RAW_BUCKET
+    value: ""
+  - name: GCS_PROCESSED_BUCKET
+    value: ""
+  - name: GCS_ANCHOR_BUCKET
+    value: ""
+  - name: PUBSUB_TOPIC
+    value: ""
+  - name: PUBSUB_SUB_VALIDATE
+    value: ""
+  - name: PUBSUB_SUB_SCAN
+    value: ""
+  - name: PUBSUB_SUB_EXTRACT
+    value: ""
+  - name: PUBSUB_SUB_THUMBNAIL
+    value: ""
+  - name: PUBSUB_SUB_REDACT
+    value: ""
+  - name: PUBSUB_SUB_FINALIZE
+    value: ""
+  - name: PUBSUB_SUB_RECONCILE
+    value: ""
+
+# Standby mode: workers off, minimal API
+workers:
+  replicas: 0
+
+api:
+  replicas: 1

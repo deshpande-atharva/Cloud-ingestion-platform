@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+
+# Environment / secrets
+.env
+*.tfvars
+!terraform/tf-aws-infra/terraform.tfvars
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.backup
+.terraform.lock.hcl
+
+# Build artifacts
+build/
+dist/
+*.zip
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Logs
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Assignment spec files (not project code)
+Assignments/
+
+# Scratch / notes
+*.txt
+!README.txt
+
+# Test coverage
+coverage/
+
+# Packer
+packer-config/*.pkrvars.hcl

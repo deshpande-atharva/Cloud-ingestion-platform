@@ -1,0 +1,256 @@
+name: DR Failover — AWS to GCP
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "demo"
+        type: choice
+        options:
+          - dev
+          - demo
+          - prod
+      reason:
+        description: "Reason for failover"
+        required: true
+        type: string
+      skip_drain:
+        description: "Skip job draining (emergency failover)"
+        required: false
+        default: false
+        type: boolean
+
+env:
+  AWS_REGION: us-east-1
+  GCP_REGION: us-east1
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  APP_DOMAIN: ${{ secrets.APP_DOMAIN }}
+  DRAIN_TIMEOUT_SECONDS: 300
+  DRAIN_POLL_INTERVAL: 10
+
+jobs:
+  failover:
+    name: Execute DR Failover
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Record failover start time
+        id: start
+        run: |
+          echo "start_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "start_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+          echo "=== DR FAILOVER INITIATED ==="
+          echo "Environment: ${{ inputs.environment }}"
+          echo "Reason: ${{ inputs.reason }}"
+          echo "Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      # ── Step 1: Set AWS to READ_ONLY ────────────────────────────────────
+      - name: Set AWS platform-mode to READ_ONLY
+        id: set_readonly
+        env:
+          AWS_API_BASE: ${{ secrets.AWS_API_BASE_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          echo "Fetching current platform mode from AWS..."
+          CURRENT=$(curl -sf -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            "${AWS_API_BASE}/v2/admin/platform-mode")
+          CURRENT_EPOCH=$(echo "$CURRENT" | jq -r '.epoch')
+          echo "Current epoch: ${CURRENT_EPOCH}"
+
+          echo "Setting AWS to READ_ONLY..."
+          RESPONSE=$(curl -sf -X PUT \
+            -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: failover-$(date +%s)" \
+            -H "If-Match: \"${CURRENT_EPOCH}\"" \
+            -d '{"mode": "READ_ONLY"}' \
+            "${AWS_API_BASE}/v2/admin/platform-mode")
+
+          echo "AWS platform mode response: ${RESPONSE}"
+          NEW_EPOCH=$(echo "$RESPONSE" | jq -r '.epoch')
+          echo "aws_epoch=${NEW_EPOCH}" >> "$GITHUB_OUTPUT"
+          echo "readonly_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # ── Step 2: Drain in-flight jobs ────────────────────────────────────
+      - name: Wait for in-flight jobs to drain
+        if: ${{ inputs.skip_drain != true }}
+        env:
+          AWS_API_BASE: ${{ secrets.AWS_API_BASE_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          echo "Waiting for in-flight jobs to drain..."
+          ELAPSED=0
+
+          while [ $ELAPSED -lt $DRAIN_TIMEOUT_SECONDS ]; do
+            INFLIGHT=$(curl -sf -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+              "${AWS_API_BASE}/v2/jobs?status=IN_PROGRESS&status=QUEUED" | jq '.total // 0')
+
+            echo "[${ELAPSED}s] In-flight jobs: ${INFLIGHT}"
+
+            if [ "$INFLIGHT" -eq 0 ] 2>/dev/null; then
+              echo "All jobs drained successfully"
+              break
+            fi
+
+            sleep $DRAIN_POLL_INTERVAL
+            ELAPSED=$((ELAPSED + DRAIN_POLL_INTERVAL))
+          done
+
+          if [ $ELAPSED -ge $DRAIN_TIMEOUT_SECONDS ]; then
+            echo "WARNING: Drain timeout reached with jobs still in flight"
+          fi
+
+      # ── Step 3: Enable GCP database via Terraform ──────────────────────
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.5.7"
+
+      - name: Terraform apply — enable DR database
+        working-directory: terraform/tf-gcp-infra
+        run: |
+          terraform init
+          terraform apply -auto-approve \
+            -var="dr_enabled=true" \
+            -var="dr_db_enabled=true" \
+            -var="gcp_project_id=${GCP_PROJECT_ID}" \
+            -var="environment=${{ inputs.environment }}" \
+            -var="domain_name=${APP_DOMAIN}"
+
+          echo "GCP DR infrastructure provisioned"
+
+      # ── Step 4: Bump epoch on GCP ───────────────────────────────────────
+      - name: Bump epoch on GCP and set READ_WRITE
+        id: gcp_mode
+        env:
+          GCP_API_BASE: ${{ secrets.GCP_API_BASE_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          echo "Fetching GCP platform mode..."
+          GCP_CURRENT=$(curl -sf -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            "${GCP_API_BASE}/v2/admin/platform-mode")
+          GCP_EPOCH=$(echo "$GCP_CURRENT" | jq -r '.epoch')
+
+          echo "Setting GCP to READ_WRITE..."
+          GCP_RESPONSE=$(curl -sf -X PUT \
+            -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: failover-gcp-$(date +%s)" \
+            -H "If-Match: \"${GCP_EPOCH}\"" \
+            -d '{"mode": "READ_WRITE"}' \
+            "${GCP_API_BASE}/v2/admin/platform-mode")
+
+          echo "GCP platform mode response: ${GCP_RESPONSE}"
+          GCP_NEW_EPOCH=$(echo "$GCP_RESPONSE" | jq -r '.epoch')
+          echo "gcp_epoch=${GCP_NEW_EPOCH}" >> "$GITHUB_OUTPUT"
+
+      # ── Step 5: Verify audit chain on GCP ───────────────────────────────
+      - name: Verify audit chain integrity on GCP
+        env:
+          GCP_API_BASE: ${{ secrets.GCP_API_BASE_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          echo "Verifying audit chain on GCP..."
+          AUDIT_STATUS=$(curl -sf -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            "${GCP_API_BASE}/v2/compliance/audit-chain" | jq -r '.status')
+
+          if [ "$AUDIT_STATUS" = "valid" ] || [ "$AUDIT_STATUS" = "empty" ]; then
+            echo "Audit chain verification: PASSED (${AUDIT_STATUS})"
+          else
+            echo "WARNING: Audit chain verification returned: ${AUDIT_STATUS}"
+          fi
+
+      # ── Step 6: Scale GCP workers ──────────────────────────────────────
+      - name: Setup kubectl for GKE
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ inputs.environment }}-gke-autopilot
+          location: ${{ env.GCP_REGION }}
+
+      - name: Scale GCP workers
+        run: |
+          echo "Scaling GCP workers to handle production traffic..."
+          kubectl scale deployment webapp-workers --replicas=3 -n default || true
+          kubectl scale deployment webapp-api --replicas=3 -n default || true
+
+          echo "Waiting for pods to be ready..."
+          kubectl rollout status deployment/webapp-api -n default --timeout=120s || true
+          kubectl rollout status deployment/webapp-workers -n default --timeout=120s || true
+
+      # ── Step 7: Wait for Route 53 health check failover ─────────────────
+      - name: Monitor Route 53 failover
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          echo "Monitoring Route 53 health checks..."
+          for i in $(seq 1 30); do
+            echo "Check $i/30..."
+            # Route 53 health checks automatically trigger failover
+            # when the primary fails; we monitor the transition
+            sleep 10
+          done
+          echo "Route 53 failover window elapsed"
+
+      # ── Step 8: Verify GCP regional health ──────────────────────────────
+      - name: Verify GCP regional health
+        env:
+          GCP_API_BASE: ${{ secrets.GCP_API_BASE_URL }}
+        run: |
+          echo "Verifying GCP /v2/regional-health..."
+          MAX_RETRIES=10
+          RETRY=0
+
+          while [ $RETRY -lt $MAX_RETRIES ]; do
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+              "${GCP_API_BASE}/v2/regional-health")
+
+            if [ "$HTTP_STATUS" -eq 200 ]; then
+              echo "GCP regional health check: PASSED (HTTP 200)"
+
+              HEALTH_RESPONSE=$(curl -sf "${GCP_API_BASE}/v2/regional-health")
+              echo "Health details: ${HEALTH_RESPONSE}"
+              break
+            fi
+
+            echo "Attempt $((RETRY+1))/${MAX_RETRIES}: HTTP ${HTTP_STATUS} — retrying in 10s..."
+            RETRY=$((RETRY + 1))
+            sleep 10
+          done
+
+          if [ $RETRY -ge $MAX_RETRIES ]; then
+            echo "ERROR: GCP regional health check failed after ${MAX_RETRIES} attempts"
+            exit 1
+          fi
+
+      # ── Step 9: Output timeline ─────────────────────────────────────────
+      - name: Output failover timeline
+        run: |
+          END_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          END_EPOCH=$(date +%s)
+          DURATION=$((END_EPOCH - ${{ steps.start.outputs.start_epoch }}))
+
+          echo "============================================="
+          echo "         DR FAILOVER TIMELINE"
+          echo "============================================="
+          echo "Environment:     ${{ inputs.environment }}"
+          echo "Reason:          ${{ inputs.reason }}"
+          echo "Start:           ${{ steps.start.outputs.start_time }}"
+          echo "READ_ONLY set:   ${{ steps.set_readonly.outputs.readonly_time }}"
+          echo "End:             ${END_TIME}"
+          echo "Total duration:  ${DURATION} seconds"
+          echo "AWS epoch:       ${{ steps.set_readonly.outputs.aws_epoch }}"
+          echo "GCP epoch:       ${{ steps.gcp_mode.outputs.gcp_epoch }}"
+          echo "============================================="

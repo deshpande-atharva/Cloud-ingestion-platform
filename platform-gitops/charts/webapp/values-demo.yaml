@@ -1,0 +1,58 @@
+image:
+  tag: demo-latest
+
+replicas: 3
+
+ingress:
+  host: demo.example.com
+  annotations:
+    alb.ingress.kubernetes.io/certificate-arn: ""
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+hpa:
+  minReplicas: 3
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 60
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: ""
+
+externalSecret:
+  remoteRef:
+    key: demo-db-password
+  data:
+    - secretKey: DB_PASSWORD
+      remoteRef:
+        key: demo-db-password
+        property: password
+    - secretKey: DB_USERNAME
+      remoteRef:
+        key: demo-db-password
+        property: username
+    - secretKey: DB_HOST
+      remoteRef:
+        key: demo-db-password
+        property: host
+
+rollout:
+  strategy:
+    canary:
+      steps:
+        - setWeight: 10
+        - pause:
+            duration: 1m
+        - setWeight: 30
+        - pause:
+            duration: 1m
+        - setWeight: 60
+        - pause:
+            duration: 1m
+        - setWeight: 100

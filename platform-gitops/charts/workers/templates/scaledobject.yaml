@@ -1,0 +1,40 @@
+{{- range .Values.stages }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "workers.fullname" $ }}-{{ .name }}
+  labels:
+    {{- include "workers.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ .name }}
+spec:
+  scaleTargetRef:
+    name: {{ include "workers.fullname" $ }}-{{ .name }}
+  minReplicaCount: {{ .minReplicas }}
+  maxReplicaCount: {{ .maxReplicas }}
+  cooldownPeriod: {{ .cooldownPeriod }}
+  pollingInterval: 30
+  triggers:
+    - type: aws-sqs-queue
+      metadata:
+        queueURL: {{ .queueUrl | quote }}
+        queueLength: {{ .queueLength | quote }}
+        awsRegion: {{ (index $.Values.env 0).value | default "us-east-1" | quote }}
+        identityOwner: operator
+      {{- if $.Values.kedaAuth.enabled }}
+      authenticationRef:
+        name: {{ include "workers.fullname" $ }}-trigger-auth
+      {{- end }}
+{{- end }}
+{{- if .Values.kedaAuth.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "workers.fullname" . }}-trigger-auth
+  labels:
+    {{- include "workers.labels" . | nindent 4 }}
+spec:
+  podIdentity:
+    provider: aws-eks
+{{- end }}

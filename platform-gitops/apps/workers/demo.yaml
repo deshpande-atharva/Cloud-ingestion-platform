@@ -1,0 +1,32 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: workers-demo
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/csye6225-cloud-org/platform-gitops.git
+    targetRevision: main
+    path: charts/workers
+    helm:
+      releaseName: workers
+      valueFiles:
+        - values.yaml
+      parameters:
+        - name: image.repository
+          value: 123456789012.dkr.ecr.us-east-1.amazonaws.com/webapp-worker
+        - name: image.tag
+          value: latest
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: workers-demo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true

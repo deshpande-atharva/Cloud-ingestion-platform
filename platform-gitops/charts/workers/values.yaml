@@ -1,0 +1,156 @@
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/webapp-worker
+  tag: latest
+  pullPolicy: IfNotPresent
+
+clamav:
+  image:
+    repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/clamav
+    tag: latest
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: ""
+
+stages:
+  - name: validate
+    queueUrl: ""
+    minReplicas: 0
+    maxReplicas: 20
+    queueLength: 5
+    cooldownPeriod: 300
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+  - name: scan
+    queueUrl: ""
+    minReplicas: 0
+    maxReplicas: 20
+    queueLength: 5
+    cooldownPeriod: 300
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+  - name: extract
+    queueUrl: ""
+    minReplicas: 0
+    maxReplicas: 20
+    queueLength: 5
+    cooldownPeriod: 300
+    resources:
+      requests:
+        cpu: 500m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+  - name: thumbnail
+    queueUrl: ""
+    minReplicas: 0
+    maxReplicas: 20
+    queueLength: 5
+    cooldownPeriod: 300
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+  - name: redact
+    queueUrl: ""
+    minReplicas: 0
+    maxReplicas: 20
+    queueLength: 5
+    cooldownPeriod: 300
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+  - name: finalize
+    queueUrl: ""
+    minReplicas: 0
+    maxReplicas: 10
+    queueLength: 5
+    cooldownPeriod: 300
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 250m
+        memory: 256Mi
+
+env:
+  - name: AWS_REGION
+    value: us-east-1
+  - name: S3_RAW_BUCKET
+    value: ""
+  - name: S3_PROCESSED_BUCKET
+    value: ""
+  - name: VISIBILITY_TIMEOUT
+    value: "300"
+
+externalSecret:
+  enabled: true
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  refreshInterval: 1h
+  secretName: worker-db-credentials
+  remoteRef:
+    key: dev-db-password
+  data:
+    - secretKey: DB_PASSWORD
+      remoteRef:
+        key: dev-db-password
+        property: password
+    - secretKey: DB_USERNAME
+      remoteRef:
+        key: dev-db-password
+        property: username
+    - secretKey: DB_HOST
+      remoteRef:
+        key: dev-db-password
+        property: host
+
+kedaAuth:
+  enabled: true
+  serviceAccountName: ""
+
+nodeSelector:
+  workload: batch
+
+tolerations:
+  - key: workload
+    value: batch
+    operator: Equal
+    effect: NoSchedule

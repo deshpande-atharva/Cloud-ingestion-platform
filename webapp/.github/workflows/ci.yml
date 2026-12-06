@@ -1,0 +1,122 @@
+name: Web App CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Packer Build Check
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:latest
+        env:
+          MYSQL_ROOT_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          MYSQL_DATABASE: ${{ secrets.DB_NAME }}
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+        # Step to create .env file with secret values
+      - name: Create .env file
+        run: |
+          touch .env
+          echo "PORT=${{secrets.PORT_SERVER}}" >> .env
+          echo "DB_NAME=${{secrets.DB_NAME}}" >> .env
+          echo "DB_PASSWORD=${{secrets.DB_PASSWORD_NEW}}" >> .env
+          echo "DB_USER=${{secrets.DB_USER_NEW}}" >> .env
+          echo "DB_HOST=${{secrets.DB_HOST_NEW}}" >> .env
+          cat .env
+
+      - name: Zip Webapp Directory
+        run: zip -r webapp.zip .
+
+      - name: Debug File Path
+        run: ls -lah
+
+      - name: Check if webapp.zip Exists
+        run: |
+          if [ -f ./webapp.zip ]; then
+            echo "webapp.zip exists. $(realpath ./webapp.zip)"
+          else
+            echo "webapp.zip does not exist."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: "20.x"
+
+      - name: Install Dependencies
+        run: npm i
+
+      - name: Configure Environment Variables
+        run: |
+          echo DB_USER=${{ secrets.DB_USER }}
+          echo DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+          echo DB_NAME=${{ secrets.DB_NAME }}
+          echo DB_HOST=${{ secrets.DB_HOST }}
+          echo PORT=${{ secrets.PORT }}
+
+      - name: Wait for MySQL
+        run: |
+          until mysqladmin ping -h "127.0.0.1" --silent; do
+            echo "Waiting for MySQL to be ready..."
+            sleep 5
+          done
+
+      - name: Run Application
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          PORT: 8080
+        run: |
+          npm start &  # Start the app in the background
+          echo $! > .pidfile  # Store PID of the running app
+          sleep 10  # Wait for the app to initialize
+
+      - name: Run Tests
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          S3_BUCKET_URL: ${{ secrets.S3_BUCKET_URL }}
+          ENVIRONMENT: test
+        run: |
+          npm test  # Run tests
+          TEST_EXIT_CODE=$?  # Capture the exit code of the test command
+          if [ $TEST_EXIT_CODE -ne 0 ]; then
+            echo "Tests failed. Pull request cannot be merged."
+            exit 1  # Exit with error code if tests fail
+          else
+            echo "All tests passed. Pull request can be merged."
+          fi
+
+      - name: Stop Application
+        if: always()
+        run: |
+          if [ -f .pidfile ]; then
+            PID=$(cat .pidfile)
+            if ps -p $PID > /dev/null; then
+              echo "Stopping application with PID: $PID"
+              kill $PID || true  # Avoid failure if the process is already dead
+            else
+              echo "Process $PID not found. Skipping kill step."
+            fi
+            rm -f .pidfile  # Clean up the file to avoid future errors
+          else
+            echo "No .pidfile found. Skipping stop step."
+          fi

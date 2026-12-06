@@ -1,0 +1,82 @@
+image:
+  tag: latest
+
+replicas: 2
+
+ingress:
+  host: demo.example.com
+  className: alb
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/healthcheck-path: /v2/readyz
+
+hpa:
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: ""
+
+externalSecret:
+  enabled: true
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  refreshInterval: 1h
+  secretName: webapp-db-credentials
+  data:
+    - secretKey: DB_PASSWORD
+      remoteRef:
+        key: demo-db-password
+        property: password
+    - secretKey: DB_USERNAME
+      remoteRef:
+        key: demo-db-password
+        property: username
+    - secretKey: DB_HOST
+      remoteRef:
+        key: demo-db-password
+        property: host
+
+env:
+  - name: CLOUD_PROVIDER
+    value: "aws"
+  - name: PLATFORM_ROLE
+    value: "primary"
+  - name: PLATFORM_MODE
+    value: "READ_WRITE"
+  - name: AWS_REGION
+    value: "us-east-1"
+  - name: S3_RAW_BUCKET
+    value: ""
+  - name: S3_PROCESSED_BUCKET
+    value: ""
+  - name: S3_ANCHOR_BUCKET
+    value: ""
+  - name: SNS_TOPIC_ARN
+    value: ""
+  - name: SQS_VALIDATE_QUEUE_URL
+    value: ""
+  - name: SQS_SCAN_QUEUE_URL
+    value: ""
+  - name: SQS_EXTRACT_QUEUE_URL
+    value: ""
+  - name: SQS_THUMBNAIL_QUEUE_URL
+    value: ""
+  - name: SQS_REDACT_QUEUE_URL
+    value: ""
+  - name: SQS_FINALIZE_QUEUE_URL
+    value: ""
+  - name: SQS_RECONCILE_QUEUE_URL
+    value: ""
+
+workers:
+  replicas: 3
+
+api:
+  replicas: 2

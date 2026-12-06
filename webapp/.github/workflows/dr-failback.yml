@@ -1,0 +1,238 @@
+name: DR Failback — GCP to AWS
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "demo"
+        type: choice
+        options:
+          - dev
+          - demo
+          - prod
+      reason:
+        description: "Reason for failback"
+        required: true
+        type: string
+
+env:
+  AWS_REGION: us-east-1
+  GCP_REGION: us-east1
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  APP_DOMAIN: ${{ secrets.APP_DOMAIN }}
+
+jobs:
+  failback:
+    name: Execute DR Failback
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Record failback start time
+        id: start
+        run: |
+          echo "start_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "start_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+          echo "=== DR FAILBACK INITIATED ==="
+          echo "Environment: ${{ inputs.environment }}"
+          echo "Reason: ${{ inputs.reason }}"
+
+      # ── Step 1: GCS to S3 storage transfer ─────────────────────────────
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Setup gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Sync GCS to S3
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          GCS_RAW_BUCKET: ${{ secrets.GCS_RAW_BUCKET }}
+          GCS_PROCESSED_BUCKET: ${{ secrets.GCS_PROCESSED_BUCKET }}
+          S3_RAW_BUCKET: ${{ secrets.S3_RAW_BUCKET }}
+          S3_PROCESSED_BUCKET: ${{ secrets.S3_PROCESSED_BUCKET }}
+        run: |
+          echo "Transferring objects from GCS to S3..."
+
+          # Install gsutil if not available
+          gcloud components install gsutil 2>/dev/null || true
+
+          # Transfer raw bucket
+          echo "Syncing raw bucket: gs://${GCS_RAW_BUCKET} -> s3://${S3_RAW_BUCKET}"
+          gsutil -m rsync -r "gs://${GCS_RAW_BUCKET}" "s3://${S3_RAW_BUCKET}" || true
+
+          # Transfer processed bucket
+          echo "Syncing processed bucket: gs://${GCS_PROCESSED_BUCKET} -> s3://${S3_PROCESSED_BUCKET}"
+          gsutil -m rsync -r "gs://${GCS_PROCESSED_BUCKET}" "s3://${S3_PROCESSED_BUCKET}" || true
+
+          echo "Storage transfer complete"
+
+      # ── Step 2: DB dump from GCP, restore to AWS ───────────────────────
+      - name: Export and restore database
+        env:
+          GCP_SQL_INSTANCE: ${{ secrets.GCP_SQL_INSTANCE }}
+          GCP_DB_NAME: csye6225
+          AWS_RDS_HOST: ${{ secrets.AWS_RDS_HOST }}
+          AWS_DB_USER: ${{ secrets.AWS_DB_USER }}
+          AWS_DB_PASSWORD: ${{ secrets.AWS_DB_PASSWORD }}
+          AWS_DB_NAME: csye6225
+        run: |
+          echo "Exporting database from Cloud SQL..."
+
+          # Export to GCS
+          EXPORT_URI="gs://${GCS_RAW_BUCKET}/_db_exports/failback_$(date +%s).sql.gz"
+          gcloud sql export sql "${GCP_SQL_INSTANCE}" "${EXPORT_URI}" \
+            --database="${GCP_DB_NAME}" \
+            --offload || {
+            echo "Cloud SQL export failed — attempting mysqldump fallback"
+          }
+
+          # Download the export
+          gsutil cp "${EXPORT_URI}" /tmp/db_export.sql.gz || true
+
+          # Install mysql client
+          sudo apt-get update -qq && sudo apt-get install -y -qq mysql-client
+
+          # Restore to AWS RDS
+          if [ -f /tmp/db_export.sql.gz ]; then
+            echo "Restoring database to AWS RDS..."
+            gunzip -c /tmp/db_export.sql.gz | mysql \
+              -h "${AWS_RDS_HOST}" \
+              -u "${AWS_DB_USER}" \
+              -p"${AWS_DB_PASSWORD}" \
+              "${AWS_DB_NAME}" || echo "WARNING: DB restore encountered errors"
+            echo "Database restore complete"
+          else
+            echo "WARNING: No database export file found — skipping restore"
+          fi
+
+      # ── Step 3: Set GCP to READ_ONLY ───────────────────────────────────
+      - name: Set GCP to READ_ONLY
+        id: gcp_readonly
+        env:
+          GCP_API_BASE: ${{ secrets.GCP_API_BASE_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          echo "Setting GCP to READ_ONLY..."
+          GCP_CURRENT=$(curl -sf -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            "${GCP_API_BASE}/v2/admin/platform-mode")
+          GCP_EPOCH=$(echo "$GCP_CURRENT" | jq -r '.epoch')
+
+          curl -sf -X PUT \
+            -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: failback-gcp-$(date +%s)" \
+            -H "If-Match: \"${GCP_EPOCH}\"" \
+            -d '{"mode": "READ_ONLY"}' \
+            "${GCP_API_BASE}/v2/admin/platform-mode"
+
+          echo "gcp_readonly_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # ── Step 4: Set AWS to READ_WRITE and bump epoch ───────────────────
+      - name: Set AWS to READ_WRITE
+        id: aws_readwrite
+        env:
+          AWS_API_BASE: ${{ secrets.AWS_API_BASE_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          echo "Setting AWS to READ_WRITE..."
+          AWS_CURRENT=$(curl -sf -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            "${AWS_API_BASE}/v2/admin/platform-mode")
+          AWS_EPOCH=$(echo "$AWS_CURRENT" | jq -r '.epoch')
+
+          RESPONSE=$(curl -sf -X PUT \
+            -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -H "Idempotency-Key: failback-aws-$(date +%s)" \
+            -H "If-Match: \"${AWS_EPOCH}\"" \
+            -d '{"mode": "READ_WRITE"}' \
+            "${AWS_API_BASE}/v2/admin/platform-mode")
+
+          echo "AWS response: ${RESPONSE}"
+          NEW_EPOCH=$(echo "$RESPONSE" | jq -r '.epoch')
+          echo "aws_epoch=${NEW_EPOCH}" >> "$GITHUB_OUTPUT"
+          echo "aws_readwrite_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # ── Step 5: Verify audit chain on AWS ──────────────────────────────
+      - name: Verify audit chain on AWS
+        env:
+          AWS_API_BASE: ${{ secrets.AWS_API_BASE_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          echo "Verifying audit chain on AWS..."
+          AUDIT_STATUS=$(curl -sf -H "Authorization: Bearer ${ADMIN_API_KEY}" \
+            "${AWS_API_BASE}/v2/compliance/audit-chain" | jq -r '.status')
+
+          if [ "$AUDIT_STATUS" = "valid" ] || [ "$AUDIT_STATUS" = "empty" ]; then
+            echo "Audit chain verification: PASSED (${AUDIT_STATUS})"
+          else
+            echo "WARNING: Audit chain status: ${AUDIT_STATUS}"
+          fi
+
+      # ── Step 6: DNS cut back via Route 53 health check recovery ─────────
+      - name: Wait for Route 53 health check recovery
+        run: |
+          echo "Waiting for Route 53 to detect AWS recovery..."
+          echo "Route 53 health checks will automatically route traffic back"
+          echo "once the primary (AWS) health check passes."
+          sleep 60
+          echo "DNS failback grace period complete"
+
+      # ── Step 7: Verify AWS regional health ──────────────────────────────
+      - name: Verify AWS regional health
+        env:
+          AWS_API_BASE: ${{ secrets.AWS_API_BASE_URL }}
+        run: |
+          echo "Verifying AWS /v2/regional-health..."
+          MAX_RETRIES=10
+          RETRY=0
+
+          while [ $RETRY -lt $MAX_RETRIES ]; do
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+              "${AWS_API_BASE}/v2/regional-health")
+
+            if [ "$HTTP_STATUS" -eq 200 ]; then
+              echo "AWS regional health check: PASSED (HTTP 200)"
+              HEALTH_RESPONSE=$(curl -sf "${AWS_API_BASE}/v2/regional-health")
+              echo "Health details: ${HEALTH_RESPONSE}"
+              break
+            fi
+
+            echo "Attempt $((RETRY+1))/${MAX_RETRIES}: HTTP ${HTTP_STATUS}"
+            RETRY=$((RETRY + 1))
+            sleep 10
+          done
+
+          if [ $RETRY -ge $MAX_RETRIES ]; then
+            echo "ERROR: AWS regional health check failed"
+            exit 1
+          fi
+
+      # ── Output timeline ─────────────────────────────────────────────────
+      - name: Output failback timeline
+        run: |
+          END_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          END_EPOCH=$(date +%s)
+          DURATION=$((END_EPOCH - ${{ steps.start.outputs.start_epoch }}))
+
+          echo "============================================="
+          echo "         DR FAILBACK TIMELINE"
+          echo "============================================="
+          echo "Environment:     ${{ inputs.environment }}"
+          echo "Reason:          ${{ inputs.reason }}"
+          echo "Start:           ${{ steps.start.outputs.start_time }}"
+          echo "GCP READ_ONLY:   ${{ steps.gcp_readonly.outputs.gcp_readonly_time }}"
+          echo "AWS READ_WRITE:  ${{ steps.aws_readwrite.outputs.aws_readwrite_time }}"
+          echo "End:             ${END_TIME}"
+          echo "Total duration:  ${DURATION} seconds"
+          echo "AWS epoch:       ${{ steps.aws_readwrite.outputs.aws_epoch }}"
+          echo "============================================="

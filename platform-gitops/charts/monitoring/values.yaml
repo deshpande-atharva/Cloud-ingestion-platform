@@ -1,0 +1,116 @@
+# ──────────────────────────────────────────────────────────────
+# Global
+# ──────────────────────────────────────────────────────────────
+global:
+  clusterName: csye7125
+  awsRegion: us-east-1
+
+# ──────────────────────────────────────────────────────────────
+# kube-prometheus-stack (Prometheus + Alertmanager + Grafana)
+# ──────────────────────────────────────────────────────────────
+kube-prometheus-stack:
+  enabled: true
+
+  prometheus:
+    prometheusSpec:
+      retention: 48h
+      scrapeInterval: 15s
+      evaluationInterval: 15s
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+        limits:
+          cpu: "2"
+          memory: 4Gi
+      storageSpec:
+        volumeClaimTemplate:
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 50Gi
+      ruleSelector:
+        matchLabels:
+          role: slo-rules
+      additionalScrapeConfigs:
+        - job_name: webapp
+          kubernetes_sd_configs:
+            - role: pod
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+              action: keep
+              regex: "true"
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+              action: replace
+              target_label: __address__
+              regex: (.+)
+              replacement: ${1}:$1
+
+  alertmanager:
+    enabled: true
+    alertmanagerSpec:
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: 250m
+          memory: 256Mi
+
+  grafana:
+    enabled: true
+    adminPassword: admin
+    sidecar:
+      dashboards:
+        enabled: true
+        label: grafana_dashboard
+        searchNamespace: ALL
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+# ──────────────────────────────────────────────────────────────
+# OpenTelemetry Collector (ADOT-compatible)
+# ──────────────────────────────────────────────────────────────
+otelCollector:
+  enabled: true
+  image:
+    repository: public.ecr.aws/aws-observability/aws-otel-collector
+    tag: v0.39.0
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  service:
+    grpcPort: 4317
+    httpPort: 4318
+  prometheusRemoteWrite:
+    endpoint: "http://monitoring-kube-prometheus-prometheus:9090/api/v1/write"
+
+# ──────────────────────────────────────────────────────────────
+# Fluent Bit — log forwarding to CloudWatch Logs
+# ──────────────────────────────────────────────────────────────
+fluentBit:
+  enabled: true
+  image:
+    repository: public.ecr.aws/aws-observability/aws-for-fluent-bit
+    tag: 2.32.0
+  logGroup: /csye7125/cluster
+  logRetentionDays: 30
+  kmsKeyId: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi

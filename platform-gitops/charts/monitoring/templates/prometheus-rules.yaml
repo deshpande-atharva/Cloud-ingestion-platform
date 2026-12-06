@@ -1,0 +1,272 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "monitoring.fullname" . }}-slo-rules
+  labels:
+    {{- include "monitoring.labels" . | nindent 4 }}
+    role: slo-rules
+spec:
+  groups:
+    # ─────────────────────────────────────────────────────────
+    # SLO-1: Ingest Availability — recording rules
+    # ─────────────────────────────────────────────────────────
+    - name: slo.ingest_availability.recording
+      interval: 30s
+      rules:
+        - record: slo:ingest_availability:ratio_rate5m
+          expr: |
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*", status_code!~"5.."}[5m]))
+            /
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*"}[5m]))
+
+        - record: slo:ingest_availability:ratio_rate30m
+          expr: |
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*", status_code!~"5.."}[30m]))
+            /
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*"}[30m]))
+
+        - record: slo:ingest_availability:ratio_rate1h
+          expr: |
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*", status_code!~"5.."}[1h]))
+            /
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*"}[1h]))
+
+        - record: slo:ingest_availability:ratio_rate6h
+          expr: |
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*", status_code!~"5.."}[6h]))
+            /
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*"}[6h]))
+
+        - record: slo:ingest_availability:ratio_rate3d
+          expr: |
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*", status_code!~"5.."}[3d]))
+            /
+            sum(rate(http_server_duration_seconds_count{route=~"/v2/.*"}[3d]))
+
+    # ─────────────────────────────────────────────────────────
+    # SLO-1: Ingest Availability — alerts
+    # ─────────────────────────────────────────────────────────
+    - name: slo.ingest_availability.alerts
+      rules:
+        - alert: IngestAvailabilityFastBurn
+          expr: |
+            (1 - slo:ingest_availability:ratio_rate1h) > (14.4 * 0.005)
+            and
+            (1 - slo:ingest_availability:ratio_rate5m) > (14.4 * 0.005)
+          for: 2m
+          labels:
+            severity: page
+            slo: ingest-availability
+          annotations:
+            summary: "Ingest availability burning error budget at 14.4x (fast burn)"
+            description: "1h error rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 14.4x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/ingest-availability-fast-burn"
+
+        - alert: IngestAvailabilitySlowBurn
+          expr: |
+            (1 - slo:ingest_availability:ratio_rate6h) > (6 * 0.005)
+            and
+            (1 - slo:ingest_availability:ratio_rate30m) > (6 * 0.005)
+          for: 5m
+          labels:
+            severity: page
+            slo: ingest-availability
+          annotations:
+            summary: "Ingest availability burning error budget at 6x (slow burn)"
+            description: "6h error rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 6x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/ingest-availability-slow-burn"
+
+        - alert: IngestAvailabilityTicket
+          expr: |
+            (1 - slo:ingest_availability:ratio_rate3d) > (1 * 0.005)
+            and
+            (1 - slo:ingest_availability:ratio_rate6h) > (1 * 0.005)
+          for: 30m
+          labels:
+            severity: ticket
+            slo: ingest-availability
+          annotations:
+            summary: "Ingest availability at 1x burn rate — ticket recommended"
+            description: "3d error rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 1x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/ingest-availability-ticket"
+
+    # ─────────────────────────────────────────────────────────
+    # SLO-3: Job Timeliness — recording rules
+    # ─────────────────────────────────────────────────────────
+    - name: slo.job_timeliness.recording
+      interval: 30s
+      rules:
+        - record: slo:job_timeliness:ratio_rate5m
+          expr: |
+            sum(rate(job_e2e_duration_seconds_bucket{size_bucket="<=10MiB", outcome="completed", le="120"}[5m]))
+            /
+            sum(rate(job_e2e_duration_seconds_count{size_bucket="<=10MiB", outcome=~"completed|dead_lettered"}[5m]))
+
+        - record: slo:job_timeliness:ratio_rate30m
+          expr: |
+            sum(rate(job_e2e_duration_seconds_bucket{size_bucket="<=10MiB", outcome="completed", le="120"}[30m]))
+            /
+            sum(rate(job_e2e_duration_seconds_count{size_bucket="<=10MiB", outcome=~"completed|dead_lettered"}[30m]))
+
+        - record: slo:job_timeliness:ratio_rate1h
+          expr: |
+            sum(rate(job_e2e_duration_seconds_bucket{size_bucket="<=10MiB", outcome="completed", le="120"}[1h]))
+            /
+            sum(rate(job_e2e_duration_seconds_count{size_bucket="<=10MiB", outcome=~"completed|dead_lettered"}[1h]))
+
+        - record: slo:job_timeliness:ratio_rate6h
+          expr: |
+            sum(rate(job_e2e_duration_seconds_bucket{size_bucket="<=10MiB", outcome="completed", le="120"}[6h]))
+            /
+            sum(rate(job_e2e_duration_seconds_count{size_bucket="<=10MiB", outcome=~"completed|dead_lettered"}[6h]))
+
+        - record: slo:job_timeliness:ratio_rate3d
+          expr: |
+            sum(rate(job_e2e_duration_seconds_bucket{size_bucket="<=10MiB", outcome="completed", le="120"}[3d]))
+            /
+            sum(rate(job_e2e_duration_seconds_count{size_bucket="<=10MiB", outcome=~"completed|dead_lettered"}[3d]))
+
+    # ─────────────────────────────────────────────────────────
+    # SLO-3: Job Timeliness — alerts
+    # ─────────────────────────────────────────────────────────
+    - name: slo.job_timeliness.alerts
+      rules:
+        - alert: JobTimelinessFastBurn
+          expr: |
+            (1 - slo:job_timeliness:ratio_rate1h) > (14.4 * 0.01)
+            and
+            (1 - slo:job_timeliness:ratio_rate5m) > (14.4 * 0.01)
+          for: 2m
+          labels:
+            severity: page
+            slo: job-timeliness
+          annotations:
+            summary: "Job timeliness burning error budget at 14.4x (fast burn)"
+            description: "1h bad-event rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 14.4x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/job-timeliness-fast-burn"
+
+        - alert: JobTimelinessSlowBurn
+          expr: |
+            (1 - slo:job_timeliness:ratio_rate6h) > (6 * 0.01)
+            and
+            (1 - slo:job_timeliness:ratio_rate30m) > (6 * 0.01)
+          for: 5m
+          labels:
+            severity: page
+            slo: job-timeliness
+          annotations:
+            summary: "Job timeliness burning error budget at 6x (slow burn)"
+            description: "6h bad-event rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 6x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/job-timeliness-slow-burn"
+
+        - alert: JobTimelinessTicket
+          expr: |
+            (1 - slo:job_timeliness:ratio_rate3d) > (1 * 0.01)
+            and
+            (1 - slo:job_timeliness:ratio_rate6h) > (1 * 0.01)
+          for: 30m
+          labels:
+            severity: ticket
+            slo: job-timeliness
+          annotations:
+            summary: "Job timeliness at 1x burn rate — ticket recommended"
+            description: "3d bad-event rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 1x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/job-timeliness-ticket"
+
+    # ─────────────────────────────────────────────────────────
+    # SLO-4: Pipeline Freshness — recording rules
+    # ─────────────────────────────────────────────────────────
+    - name: slo.pipeline_freshness.recording
+      interval: 30s
+      rules:
+        - record: slo:pipeline_freshness:ratio_rate5m
+          expr: |
+            avg_over_time((sqs_approximate_age_of_oldest_message_seconds < bool 300)[5m:1m])
+
+        - record: slo:pipeline_freshness:ratio_rate30m
+          expr: |
+            avg_over_time((sqs_approximate_age_of_oldest_message_seconds < bool 300)[30m:1m])
+
+        - record: slo:pipeline_freshness:ratio_rate1h
+          expr: |
+            avg_over_time((sqs_approximate_age_of_oldest_message_seconds < bool 300)[1h:1m])
+
+        - record: slo:pipeline_freshness:ratio_rate6h
+          expr: |
+            avg_over_time((sqs_approximate_age_of_oldest_message_seconds < bool 300)[6h:1m])
+
+        - record: slo:pipeline_freshness:ratio_rate3d
+          expr: |
+            avg_over_time((sqs_approximate_age_of_oldest_message_seconds < bool 300)[3d:1m])
+
+    # ─────────────────────────────────────────────────────────
+    # SLO-4: Pipeline Freshness — alerts
+    # ─────────────────────────────────────────────────────────
+    - name: slo.pipeline_freshness.alerts
+      rules:
+        - alert: PipelineFreshnessFastBurn
+          expr: |
+            (1 - slo:pipeline_freshness:ratio_rate1h) > (14.4 * 0.01)
+            and
+            (1 - slo:pipeline_freshness:ratio_rate5m) > (14.4 * 0.01)
+          for: 2m
+          labels:
+            severity: page
+            slo: pipeline-freshness
+          annotations:
+            summary: "Pipeline freshness burning error budget at 14.4x (fast burn)"
+            description: "1h staleness rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 14.4x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/pipeline-freshness-fast-burn"
+
+        - alert: PipelineFreshnessSlowBurn
+          expr: |
+            (1 - slo:pipeline_freshness:ratio_rate6h) > (6 * 0.01)
+            and
+            (1 - slo:pipeline_freshness:ratio_rate30m) > (6 * 0.01)
+          for: 5m
+          labels:
+            severity: page
+            slo: pipeline-freshness
+          annotations:
+            summary: "Pipeline freshness burning error budget at 6x (slow burn)"
+            description: "6h staleness rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 6x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/pipeline-freshness-slow-burn"
+
+        - alert: PipelineFreshnessTicket
+          expr: |
+            (1 - slo:pipeline_freshness:ratio_rate3d) > (1 * 0.01)
+            and
+            (1 - slo:pipeline_freshness:ratio_rate6h) > (1 * 0.01)
+          for: 30m
+          labels:
+            severity: ticket
+            slo: pipeline-freshness
+          annotations:
+            summary: "Pipeline freshness at 1x burn rate — ticket recommended"
+            description: "3d staleness rate {{ "{{" }} $value | humanizePercentage {{ "}}" }} exceeds 1x burn rate threshold."
+            runbook_url: "https://runbooks.internal/slo/pipeline-freshness-ticket"
+
+    # ─────────────────────────────────────────────────────────
+    # Cost signal
+    # ─────────────────────────────────────────────────────────
+    - name: cost.alerts
+      rules:
+        - alert: CostPer1kJobsHigh
+          expr: |
+            (
+              sum(rate(job_terminal_total{outcome="completed"}[24h])) > 0
+              and
+              (
+                sum(increase(aws_cost_total[24h]))
+                /
+                (sum(increase(job_terminal_total{outcome="completed"}[24h])) / 1000)
+              ) > 2 * 1.0
+            )
+          for: 1h
+          labels:
+            severity: ticket
+            category: cost
+          annotations:
+            summary: "Cost per 1k jobs exceeds 2x the A13 baseline"
+            description: "24h cost per 1k completed jobs is {{ "{{" }} $value | printf \"%.2f\" {{ "}}" }}. A13 baseline is $1.00."
+            runbook_url: "https://runbooks.internal/cost/per-1k-jobs-high"

@@ -1,0 +1,56 @@
+{{- if .Values.analysisTemplate.enabled -}}
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "webapp.fullname" . }}-analysis
+  labels:
+    {{- include "webapp.labels" . | nindent 4 }}
+spec:
+  args:
+    - name: service-name
+  metrics:
+    - name: error-rate
+      interval: 30s
+      count: 5
+      successCondition: result[0] < {{ .Values.analysisTemplate.errorRateThreshold }}
+      failureLimit: 3
+      provider:
+        prometheus:
+          address: {{ .Values.analysisTemplate.prometheusAddress }}
+          query: |
+            sum(
+              rate(
+                http_requests_total{
+                  service="{{ "{{" }}args.service-name{{ "}}" }}",
+                  code=~"5.."
+                }[2m]
+              )
+            )
+            /
+            sum(
+              rate(
+                http_requests_total{
+                  service="{{ "{{" }}args.service-name{{ "}}" }}"
+                }[2m]
+              )
+            )
+    - name: latency-p95
+      interval: 30s
+      count: 5
+      successCondition: result[0] < {{ .Values.analysisTemplate.latencyThreshold }}
+      failureLimit: 3
+      provider:
+        prometheus:
+          address: {{ .Values.analysisTemplate.prometheusAddress }}
+          query: |
+            histogram_quantile(
+              0.95,
+              sum(
+                rate(
+                  http_request_duration_seconds_bucket{
+                    service="{{ "{{" }}args.service-name{{ "}}" }}"
+                  }[2m]
+                )
+              ) by (le)
+            )
+{{- end }}

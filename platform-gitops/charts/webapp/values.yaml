@@ -1,0 +1,124 @@
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/webapp
+  tag: latest
+  pullPolicy: IfNotPresent
+
+replicas: 2
+
+service:
+  type: ClusterIP
+  port: 8081
+  targetPort: 8081
+
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: ""
+    alb.ingress.kubernetes.io/healthcheck-path: /v2/readyz
+    alb.ingress.kubernetes.io/healthcheck-port: "8081"
+  host: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+rollout:
+  strategy:
+    canary:
+      steps:
+        - setWeight: 10
+        - pause:
+            duration: 30s
+        - setWeight: 30
+        - pause:
+            duration: 30s
+        - setWeight: 60
+        - pause:
+            duration: 30s
+        - setWeight: 100
+      canaryService: "{{ include \"webapp.fullname\" . }}-canary"
+      stableService: "{{ include \"webapp.fullname\" . }}"
+
+hpa:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: ""
+
+externalSecret:
+  enabled: true
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  refreshInterval: 1h
+  secretName: webapp-db-credentials
+  remoteRef:
+    key: dev-db-password
+  data:
+    - secretKey: DB_PASSWORD
+      remoteRef:
+        key: dev-db-password
+        property: password
+    - secretKey: DB_USERNAME
+      remoteRef:
+        key: dev-db-password
+        property: username
+    - secretKey: DB_HOST
+      remoteRef:
+        key: dev-db-password
+        property: host
+
+probes:
+  liveness:
+    path: /v2/livez
+    port: 8081
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    failureThreshold: 3
+  readiness:
+    path: /v2/readyz
+    port: 8081
+    initialDelaySeconds: 10
+    periodSeconds: 5
+    failureThreshold: 3
+  startup:
+    path: /v2/readyz
+    port: 8081
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    failureThreshold: 30
+
+env: []
+
+networkPolicy:
+  enabled: true
+  ingressNamespace: kube-system
+  dbPort: 3306
+  dbCidr: 10.0.0.0/16
+
+analysisTemplate:
+  enabled: true
+  prometheusAddress: http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090
+  errorRateThreshold: "0.01"
+  latencyThreshold: "0.3"

@@ -1,0 +1,1715 @@
+openapi: "3.0.3"
+
+info:
+  title: Cloud Webapp API
+  version: "2.0.0"
+  description: >
+    REST API for the Cloud Web Application (v2.0.0 — Capstone).
+    Error responses follow RFC 9457 (application/problem+json).
+    Every response includes the X-Request-Id header for tracing.
+
+servers:
+  - url: /
+
+tags:
+  - name: Health
+    description: Liveness, readiness, and legacy health probes
+  - name: Uploads
+    description: Multipart file upload lifecycle
+  - name: Jobs
+    description: Processing job lifecycle, artifacts, and findings
+  - name: Compliance
+    description: Retention policies, tenant settings, documents, and audit
+  - name: Admin
+    description: Platform administration, dead-letter management, and operations
+  - name: Regional
+    description: Cross-region health and DR
+  - name: CI/CD
+    description: CI/CD connectivity probe
+
+# ═══════════════════════════════════════════════════════════════
+# Reusable components
+# ═══════════════════════════════════════════════════════════════
+components:
+  headers:
+    X-Request-Id:
+      description: Unique request identifier for distributed tracing
+      schema:
+        type: string
+        format: uuid
+    ETag:
+      description: Optimistic-concurrency version tag
+      schema:
+        type: string
+    Location:
+      description: URI of the created or accepted resource
+      schema:
+        type: string
+        format: uri
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated UUID to ensure exactly-once semantics
+      schema:
+        type: string
+        format: uuid
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: ETag of the resource for optimistic concurrency control
+      schema:
+        type: string
+    LimitParam:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    CursorParam:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque keyset-pagination cursor from a previous response
+      schema:
+        type: string
+
+  schemas:
+    ProblemDetail:
+      type: object
+      description: RFC 9457 Problem Detail
+      properties:
+        type:
+          type: string
+          example: "about:blank"
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        request_id:
+          type: string
+          format: uuid
+      required: [type, title, status, detail]
+
+    Upload:
+      type: object
+      properties:
+        id:
+          type: string
+        tenant_id:
+          type: string
+        filename:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        sha256:
+          type: string
+          nullable: true
+        part_size_bytes:
+          type: integer
+        status:
+          type: string
+          enum: [INITIATING, INITIATED, UPLOADING, COMPLETING, COMPLETED, ABORTED, FAILED]
+        total_parts:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    UploadPart:
+      type: object
+      properties:
+        partNumber:
+          type: integer
+        url:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time
+
+    Job:
+      type: object
+      properties:
+        id:
+          type: string
+        tenant_id:
+          type: string
+        upload_id:
+          type: string
+        status:
+          type: string
+          enum: [QUEUED, PROCESSING, COMPLETED, QUARANTINED, DEAD_LETTERED, CANCELLED]
+        version:
+          type: integer
+        cancel_requested:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        terminal_at:
+          type: string
+          format: date-time
+          nullable: true
+        error_class:
+          type: string
+          nullable: true
+        error_detail:
+          type: string
+          nullable: true
+        stages:
+          type: array
+          items:
+            $ref: "#/components/schemas/JobStage"
+
+    JobStage:
+      type: object
+      properties:
+        stage:
+          type: string
+          enum: [validate, scan, extract, watermark, deliver]
+        status:
+          type: string
+        attempt:
+          type: integer
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    JobTransition:
+      type: object
+      properties:
+        id:
+          type: string
+        from_status:
+          type: string
+        to_status:
+          type: string
+        actor:
+          type: string
+        reason:
+          type: string
+        at:
+          type: string
+          format: date-time
+
+    Artifact:
+      type: object
+      properties:
+        name:
+          type: string
+        s3_key:
+          type: string
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+        url:
+          type: string
+          format: uri
+
+    Finding:
+      type: object
+      properties:
+        job_id:
+          type: string
+        total:
+          type: integer
+        by_type:
+          type: object
+          additionalProperties:
+            type: integer
+        details:
+          type: array
+          items:
+            type: object
+
+    RetentionPolicy:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        retention_days:
+          type: integer
+        description:
+          type: string
+          nullable: true
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Document:
+      type: object
+      properties:
+        id:
+          type: string
+        tenant_id:
+          type: string
+        upload_id:
+          type: string
+        job_id:
+          type: string
+        filename:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        sha256:
+          type: string
+        retention_policy_id:
+          type: string
+          nullable: true
+        retention_until:
+          type: string
+          format: date-time
+          nullable: true
+        legal_hold:
+          type: boolean
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    AuditEvent:
+      type: object
+      properties:
+        event_id:
+          type: string
+        tenant_id:
+          type: string
+        seq:
+          type: integer
+        actor_type:
+          type: string
+        actor_id:
+          type: string
+        action:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+        request_id:
+          type: string
+        at:
+          type: string
+          format: date-time
+        details:
+          type: object
+        hash:
+          type: string
+
+    Operation:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+        status:
+          type: string
+          enum: [PENDING, RUNNING, COMPLETED, FAILED]
+        total:
+          type: integer
+        succeeded:
+          type: integer
+        failed:
+          type: integer
+        filter:
+          type: object
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    QueueInfo:
+      type: object
+      properties:
+        depth:
+          type: integer
+        oldest_message_age_seconds:
+          type: integer
+
+    PlatformSummary:
+      type: object
+      properties:
+        version:
+          type: string
+        commit:
+          type: string
+        region_role:
+          type: string
+        slos:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              description:
+                type: string
+              status:
+                type: string
+        queues:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/QueueInfo"
+        jobs_last_24h:
+          type: object
+          properties:
+            total:
+              type: integer
+            completed:
+              type: integer
+            quarantined:
+              type: integer
+            dead_lettered:
+              type: integer
+            cancelled:
+              type: integer
+        cost_per_1k_jobs:
+          type: number
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: Authorization
+
+# ═══════════════════════════════════════════════════════════════
+# Paths
+# ═══════════════════════════════════════════════════════════════
+paths:
+  # ──────────────── Health ────────────────
+  /healthz:
+    get:
+      operationId: healthCheck
+      summary: Legacy database health check
+      tags: [Health]
+      responses:
+        "200":
+          description: Database is reachable
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content: {}
+        "400":
+          description: Bad request (query params or body present)
+          content: {}
+        "503":
+          description: Database unreachable
+          content: {}
+
+  /v2/livez:
+    get:
+      operationId: liveness
+      summary: Liveness probe (no dependencies)
+      tags: [Health]
+      responses:
+        "200":
+          description: Process is alive
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /v2/readyz:
+    get:
+      operationId: readiness
+      summary: Readiness probe (checks database)
+      tags: [Health]
+      responses:
+        "200":
+          description: Service is ready
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  checks:
+                    type: object
+                    properties:
+                      database:
+                        type: string
+        "503":
+          description: Service is not ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  checks:
+                    type: object
+
+  # ──────────────── Uploads ────────────────
+  /v2/uploads:
+    post:
+      operationId: createUpload
+      summary: Initiate a multipart upload
+      tags: [Uploads]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, content_type, size_bytes]
+              properties:
+                filename:
+                  type: string
+                content_type:
+                  type: string
+                size_bytes:
+                  type: integer
+                sha256:
+                  type: string
+      responses:
+        "201":
+          description: Upload initiated
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            Location:
+              $ref: "#/components/headers/Location"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Upload"
+                  - type: object
+                    properties:
+                      parts:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/UploadPart"
+        "400":
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "429":
+          description: Concurrent upload limit reached
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/uploads/{id}:
+    get:
+      operationId: getUpload
+      summary: Get upload status
+      tags: [Uploads]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Upload details
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Upload"
+        "404":
+          description: Upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+    delete:
+      operationId: abortUpload
+      summary: Abort or delete an upload
+      tags: [Uploads]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Upload aborted
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+        "404":
+          description: Upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/uploads/{id}/parts:
+    get:
+      operationId: getUploadParts
+      summary: Get presigned URLs for upload parts
+      tags: [Uploads]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 10
+      responses:
+        "200":
+          description: Part URLs
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  upload_id:
+                    type: string
+                  total_parts:
+                    type: integer
+                  offset:
+                    type: integer
+                  limit:
+                    type: integer
+                  parts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/UploadPart"
+        "404":
+          description: Upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Upload not in uploadable state
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/uploads/{id}/complete:
+    post:
+      operationId: completeUpload
+      summary: Complete a multipart upload and trigger job creation
+      tags: [Uploads]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "202":
+          description: Upload completed, job created
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            Location:
+              $ref: "#/components/headers/Location"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                  completed_at:
+                    type: string
+                    format: date-time
+                  location:
+                    type: string
+                  etag:
+                    type: string
+                  job_id:
+                    type: string
+        "404":
+          description: Upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Upload not completable or parts missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  # ──────────────── Jobs ────────────────
+  /v2/jobs:
+    get:
+      operationId: listJobs
+      summary: List jobs with filtering and keyset pagination
+      tags: [Jobs]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/CursorParam"
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated list of jobs
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Job"
+                  next_cursor:
+                    type: string
+                    nullable: true
+
+  /v2/jobs/{id}:
+    get:
+      operationId: getJob
+      summary: Get a single job by ID
+      tags: [Jobs]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job details
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "404":
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/jobs/{id}/cancel:
+    post:
+      operationId: cancelJob
+      summary: Cancel a running job
+      tags: [Jobs]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "202":
+          description: Cancellation initiated
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                  version:
+                    type: integer
+                  message:
+                    type: string
+        "200":
+          description: Job already in terminal state (idempotent)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                  version:
+                    type: integer
+                  message:
+                    type: string
+        "404":
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Version mismatch
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "428":
+          description: If-Match header missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/jobs/{id}/transitions:
+    get:
+      operationId: getJobTransitions
+      summary: Get job state transition audit trail
+      tags: [Jobs]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/CursorParam"
+      responses:
+        "200":
+          description: Paginated transition history
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/JobTransition"
+                  next_cursor:
+                    type: string
+                    nullable: true
+        "404":
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/jobs/{id}/artifacts:
+    get:
+      operationId: getJobArtifacts
+      summary: List artifacts with presigned download URLs
+      tags: [Jobs]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: expires_in
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 3600
+            maximum: 86400
+      responses:
+        "200":
+          description: Artifact list with presigned URLs
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                  artifacts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Artifact"
+        "404":
+          description: Job or manifest not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Job not completed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/jobs/{id}/findings:
+    get:
+      operationId: getJobFindings
+      summary: Get findings summary for a completed job
+      tags: [Jobs]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Findings summary
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Finding"
+        "404":
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Job not completed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  # ──────────────── Compliance ────────────────
+  /v2/retention-policies/{name}:
+    put:
+      operationId: upsertRetentionPolicy
+      summary: Create or update a retention policy
+      tags: [Compliance]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: If-Match
+          in: header
+          required: false
+          description: Required for updates (not for creation)
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [retention_days]
+              properties:
+                retention_days:
+                  type: integer
+                  minimum: 1
+                description:
+                  type: string
+      responses:
+        "200":
+          description: Policy updated
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetentionPolicy"
+        "201":
+          description: Policy created
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Location:
+              $ref: "#/components/headers/Location"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RetentionPolicy"
+        "400":
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Version conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "428":
+          description: If-Match required for update
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/retention-policies:
+    get:
+      operationId: listRetentionPolicies
+      summary: List retention policies
+      tags: [Compliance]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/CursorParam"
+      responses:
+        "200":
+          description: Paginated list of policies
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RetentionPolicy"
+                  next_cursor:
+                    type: string
+                    nullable: true
+
+  /v2/tenant/settings:
+    put:
+      operationId: updateTenantSettings
+      summary: Update tenant default settings
+      tags: [Compliance]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                default_retention_policy:
+                  type: string
+      responses:
+        "200":
+          description: Settings updated
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  default_retention_policy:
+                    type: string
+                    nullable: true
+        "404":
+          description: Retention policy not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/documents/{id}:
+    get:
+      operationId: getDocument
+      summary: Get document with retention info
+      tags: [Compliance]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Document details
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "404":
+          description: Document not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+    delete:
+      operationId: deleteDocument
+      summary: Soft-delete a document (async S3 cleanup)
+      tags: [Compliance]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "202":
+          description: Deletion accepted
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  deleted_at:
+                    type: string
+                    format: date-time
+                  message:
+                    type: string
+        "409":
+          description: Under retention or legal hold
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "428":
+          description: If-Match required
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/documents/{id}/legal-hold:
+    put:
+      operationId: setLegalHold
+      summary: Set or remove legal hold on a document
+      tags: [Compliance]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [legal_hold]
+              properties:
+                legal_hold:
+                  type: boolean
+      responses:
+        "200":
+          description: Legal hold updated
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  legal_hold:
+                    type: boolean
+                  version:
+                    type: integer
+                  updated_at:
+                    type: string
+                    format: date-time
+        "400":
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Version conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "428":
+          description: If-Match required
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/audit-events:
+    get:
+      operationId: listAuditEvents
+      summary: Query audit events for the authenticated tenant
+      tags: [Compliance]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/CursorParam"
+        - name: resource_type
+          in: query
+          schema:
+            type: string
+        - name: resource_id
+          in: query
+          schema:
+            type: string
+        - name: action
+          in: query
+          schema:
+            type: string
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Paginated audit events
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEvent"
+                  next_cursor:
+                    type: string
+                    nullable: true
+
+  /v2/audit-events/verify:
+    get:
+      operationId: verifyAuditChain
+      summary: Verify audit chain integrity (hash chain validation)
+      tags: [Compliance]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: from_seq
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: to_seq
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Verification result
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid:
+                    type: boolean
+                  broken_at_seq:
+                    type: integer
+                    nullable: true
+                  verified_count:
+                    type: integer
+        "202":
+          description: Verification deferred (range too large)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  operation_id:
+                    type: string
+                    format: uuid
+                  message:
+                    type: string
+                  from_seq:
+                    type: integer
+                  to_seq:
+                    type: integer
+
+  # ──────────────── Regional ────────────────
+  /v2/regional-health:
+    get:
+      operationId: getRegionalHealth
+      summary: Cross-region health status
+      tags: [Regional]
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Regional health status
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  regions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        region:
+                          type: string
+                        role:
+                          type: string
+                        healthy:
+                          type: boolean
+                        latency_ms:
+                          type: integer
+
+  # ──────────────── Admin ────────────────
+  /v2/admin/platform-mode:
+    get:
+      operationId: getPlatformMode
+      summary: Get current platform mode
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Current platform mode
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode:
+                    type: string
+                    enum: [normal, drain, readonly]
+                  updated_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+    put:
+      operationId: setPlatformMode
+      summary: Set platform mode (normal/drain/readonly)
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  type: string
+                  enum: [normal, drain, readonly]
+      responses:
+        "200":
+          description: Mode updated
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode:
+                    type: string
+                  updated_at:
+                    type: string
+                    format: date-time
+        "400":
+          description: Invalid mode
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  /v2/admin/slo-status:
+    get:
+      operationId: getSloStatus
+      summary: SLO attainment overview
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: SLO status
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slos:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        description:
+                          type: string
+                        status:
+                          type: string
+
+  /v2/admin/platform-summary:
+    get:
+      operationId: getPlatformSummary
+      summary: Aggregate platform health snapshot (cached 30 s)
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Platform summary
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformSummary"
+
+  /v2/admin/dead-letters:
+    get:
+      operationId: listDeadLetters
+      summary: List dead-lettered jobs
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LimitParam"
+        - $ref: "#/components/parameters/CursorParam"
+        - name: stage
+          in: query
+          schema:
+            type: string
+        - name: error_class
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated dead-lettered jobs
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Job"
+                  cursor:
+                    type: string
+                    nullable: true
+
+  /v2/admin/jobs/{id}/redrive:
+    post:
+      operationId: redriveJob
+      summary: Redrive a single dead-lettered job
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "202":
+          description: Redrive accepted
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                  version:
+                    type: integer
+                  redriven_at:
+                    type: string
+                    format: date-time
+        "404":
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Job not dead-lettered or version conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "412":
+          description: ETag mismatch
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "428":
+          description: If-Match required
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  "/v2/admin/dead-letters:redrive":
+    post:
+      operationId: batchRedriveDeadLetters
+      summary: Batch redrive dead-lettered jobs (async operation)
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                filter:
+                  type: object
+                  properties:
+                    stage:
+                      type: string
+                    error_class:
+                      type: string
+                limit:
+                  type: integer
+                  default: 100
+                  maximum: 1000
+      responses:
+        "202":
+          description: Batch redrive initiated
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+            Location:
+              $ref: "#/components/headers/Location"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  operation_id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                  total:
+                    type: integer
+
+  /v2/admin/operations/{id}:
+    get:
+      operationId: getOperation
+      summary: Check batch operation status
+      tags: [Admin]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Operation status
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "404":
+          description: Operation not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+
+  # ──────────────── CI/CD ────────────────
+  /cicd:
+    get:
+      operationId: cicdCheck
+      summary: CI/CD connectivity probe
+      tags: [CI/CD]
+      responses:
+        "200":
+          description: CI/CD probe passed
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content: {}
+        "503":
+          description: CI/CD probe failed
+          content: {}

@@ -1,0 +1,95 @@
+name: Session Stack Reaper
+
+on:
+  schedule:
+    - cron: "0 0 * * *"   # midnight UTC daily
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  TF_VERSION: "1.7"
+
+jobs:
+  reap-session:
+    name: Destroy Session Stack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform init
+        working-directory: session
+        run: terraform init
+
+      - name: Terraform destroy
+        working-directory: session
+        run: terraform destroy -auto-approve
+
+      - name: Clean up dangling resources by tag
+        run: |
+          echo "Searching for resources tagged ManagedBy=terraform, Stack=session..."
+
+          # Terminate any lingering EC2 instances
+          INSTANCE_IDS=$(aws ec2 describe-instances \
+            --filters "Name=tag:ManagedBy,Values=terraform" "Name=tag:Stack,Values=session" \
+                       "Name=instance-state-name,Values=running,stopped" \
+            --query "Reservations[].Instances[].InstanceId" \
+            --output text)
+
+          if [ -n "$INSTANCE_IDS" ] && [ "$INSTANCE_IDS" != "None" ]; then
+            echo "Terminating instances: $INSTANCE_IDS"
+            aws ec2 terminate-instances --instance-ids $INSTANCE_IDS
+          else
+            echo "No dangling EC2 instances found."
+          fi
+
+          # Delete any lingering security groups (non-default)
+          SG_IDS=$(aws ec2 describe-security-groups \
+            --filters "Name=tag:ManagedBy,Values=terraform" "Name=tag:Stack,Values=session" \
+            --query "SecurityGroups[?GroupName!='default'].GroupId" \
+            --output text)
+
+          if [ -n "$SG_IDS" ] && [ "$SG_IDS" != "None" ]; then
+            for sg in $SG_IDS; do
+              echo "Deleting security group: $sg"
+              aws ec2 delete-security-group --group-id "$sg" || true
+            done
+          else
+            echo "No dangling security groups found."
+          fi
+
+          # Delete any lingering load balancers
+          LB_ARNS=$(aws elbv2 describe-load-balancers \
+            --query "LoadBalancers[].LoadBalancerArn" \
+            --output text)
+
+          for arn in $LB_ARNS; do
+            TAGS=$(aws elbv2 describe-tags --resource-arns "$arn" \
+              --query "TagDescriptions[0].Tags" --output json 2>/dev/null || echo "[]")
+            MANAGED=$(echo "$TAGS" | python3 -c "
+          import sys, json
+          tags = json.load(sys.stdin)
+          tag_map = {t['Key']: t['Value'] for t in tags}
+          if tag_map.get('ManagedBy') == 'terraform' and tag_map.get('Stack') == 'session':
+              print('yes')
+          " 2>/dev/null || true)
+            if [ "$MANAGED" = "yes" ]; then
+              echo "Deleting load balancer: $arn"
+              aws elbv2 delete-load-balancer --load-balancer-arn "$arn" || true
+            fi
+          done
+
+          echo "Cleanup complete."

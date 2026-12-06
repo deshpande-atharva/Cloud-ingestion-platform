@@ -1,0 +1,236 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "monitoring.fullname" . }}-platform-overview
+  labels:
+    {{- include "monitoring.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  platform-overview.json: |-
+    {
+      "annotations": { "list": [] },
+      "editable": true,
+      "fiscalYearStartMonth": 0,
+      "graphTooltip": 1,
+      "id": null,
+      "links": [],
+      "liveNow": false,
+      "panels": [
+        {
+          "title": "Request Rate + Error Rate",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+          "targets": [
+            {
+              "expr": "sum(rate(http_server_duration_seconds_count[5m]))",
+              "legendFormat": "Total RPS",
+              "refId": "A"
+            },
+            {
+              "expr": "sum(rate(http_server_duration_seconds_count{status_code=~\"5..\"}[5m]))",
+              "legendFormat": "5xx RPS",
+              "refId": "B"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 10
+              }
+            },
+            "overrides": [
+              {
+                "matcher": { "id": "byName", "options": "5xx RPS" },
+                "properties": [
+                  { "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "title": "Request Latency (p50 / p95 / p99)",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+          "targets": [
+            {
+              "expr": "histogram_quantile(0.50, sum(rate(http_server_duration_seconds_bucket[5m])) by (le))",
+              "legendFormat": "p50",
+              "refId": "A"
+            },
+            {
+              "expr": "histogram_quantile(0.95, sum(rate(http_server_duration_seconds_bucket[5m])) by (le))",
+              "legendFormat": "p95",
+              "refId": "B"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum(rate(http_server_duration_seconds_bucket[5m])) by (le))",
+              "legendFormat": "p99",
+              "refId": "C"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 5
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "title": "SLO Burn Rate Gauges",
+          "type": "gauge",
+          "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 },
+          "targets": [
+            {
+              "expr": "(1 - slo:ingest_availability:ratio_rate1h) / 0.005",
+              "legendFormat": "Ingest Availability (1h burn rate)",
+              "refId": "A"
+            },
+            {
+              "expr": "(1 - slo:job_timeliness:ratio_rate1h) / 0.01",
+              "legendFormat": "Job Timeliness (1h burn rate)",
+              "refId": "B"
+            },
+            {
+              "expr": "(1 - slo:pipeline_freshness:ratio_rate1h) / 0.01",
+              "legendFormat": "Pipeline Freshness (1h burn rate)",
+              "refId": "C"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "x",
+              "min": 0,
+              "max": 20,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1 },
+                  { "color": "orange", "value": 6 },
+                  { "color": "red", "value": 14.4 }
+                ]
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "title": "Job Pipeline Status by Stage",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+          "targets": [
+            {
+              "expr": "sum by (stage, status) (rate(stage_duration_seconds_count[5m]))",
+              "legendFormat": "{{ "{{" }}stage{{ "}}" }} / {{ "{{" }}status{{ "}}" }}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 80,
+                "stacking": { "mode": "normal" }
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "title": "Queue Depths",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+          "targets": [
+            {
+              "expr": "sqs_approximate_number_of_messages_visible",
+              "legendFormat": "Visible Messages",
+              "refId": "A"
+            },
+            {
+              "expr": "sqs_approximate_number_of_messages_not_visible",
+              "legendFormat": "In-flight Messages",
+              "refId": "B"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 15
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "title": "Cost per 1k Jobs (24h rolling)",
+          "type": "stat",
+          "gridPos": { "h": 6, "w": 8, "x": 0, "y": 24 },
+          "targets": [
+            {
+              "expr": "sum(increase(aws_cost_total[24h])) / (sum(increase(job_terminal_total{outcome=\"completed\"}[24h])) / 1000)",
+              "legendFormat": "$/1k jobs",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyUSD",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  { "color": "green", "value": null },
+                  { "color": "yellow", "value": 1.5 },
+                  { "color": "red", "value": 2.0 }
+                ]
+              }
+            },
+            "overrides": []
+          }
+        },
+        {
+          "title": "Terminal Job Outcomes",
+          "type": "timeseries",
+          "gridPos": { "h": 6, "w": 16, "x": 8, "y": 24 },
+          "targets": [
+            {
+              "expr": "sum by (outcome) (rate(job_terminal_total[5m]))",
+              "legendFormat": "{{ "{{" }}outcome{{ "}}" }}",
+              "refId": "A"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "fillOpacity": 15
+              }
+            },
+            "overrides": []
+          }
+        }
+      ],
+      "schemaVersion": 39,
+      "tags": ["slo", "platform", "overview"],
+      "templating": { "list": [] },
+      "time": { "from": "now-6h", "to": "now" },
+      "timepicker": {},
+      "timezone": "utc",
+      "title": "Platform Overview",
+      "uid": "platform-overview",
+      "version": 1
+    }
